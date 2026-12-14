@@ -1,7 +1,7 @@
 ---
 name: sub-test
 description: テスト生成担当のサブエージェント。orchestratorから委譲されたテスト実装タスクを担当する。
-model: claude-sonnet-4-6  # CLAUDE.mdのpreferred_model_subに合わせて変更すること
+model: sonnet  # 別名（その時点の最新の Sonnet）。CLAUDE.md の preferred_model_sub に合わせる
 isolation: worktree
 hooks:
   PreToolUse:

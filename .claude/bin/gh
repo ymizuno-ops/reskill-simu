@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# gh のラッパー: PATH の先頭に置き、AI が実行する gh を本物の gh の前で確かめる。
+# PR のマージ・マージの API・コミットステータスの作成など、guard-merge.sh が止める・関門で確かめるものを、ここでも同じ基準で確かめる。
+# それ以外の gh は、引数・標準入出力・終了コードをそのまま本物の gh に渡す。
+#
+# guard-merge.sh は AI のコマンドの文字列を解析するため、gh の名前を変数・連結・エスケープで組み立てる書き方を全部は塞げない。
+# このラッパーは、どう組み立てても PATH 上の gh が呼ばれた時点で、本物の引数の配列を受け取る。
+# 判定は guard-merge.sh に任せ（解析を二重に持たない）、引数を引用符で区切った「gh <引数…>」の1行として渡す。
+#
+# 2 つの CLI（claude・codex）で同じファイルを使う（中身が同じことはテストで確かめる）。どの CLI かは、このファイルの置き場所（.claude・.codex の bin）で決める。
+# PATH に足すのは、claude は session-path.sh（SessionStart の hook）、codex は wrap-path.sh（PreToolUse の hook がコマンドの先頭に PATH=<この bin>:$PATH を足す）。
+# どれも AI の Bash コマンドにだけ効き、人が端末で打つ gh には影響しない。
+# 本物の gh は、ラッパーの置き場所を除いた PATH から探す。関門（merge-gate.sh）の中で呼ぶ gh も、ラッパーを通さず本物になる。
+# scripts/ci-status.sh は、ステータスの作成のためにラッパーを除いた PATH で本物の gh を呼ぶ。
+#
+# 確かめる対象は、引数の位置で決める（PR の本文などの文章の値は見ない）:
+#   gh api / gh alias / gh auth、gh pr merge、先頭がオプション、gh のエイリアス（gh alias list で展開して同じ基準で見る）
+# 捕捉できない: 本物の gh の絶対パスを別の名前へのリンク・コピーで呼ぶ形、Write ツールで書いたスクリプトの中の絶対パス・PATH の上書き、
+# curl など gh を使わないマージ（文字列の解析をする guard-merge.sh が、見える範囲で止める）
+set -u
+
+self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# どの CLI の設定フォルダにあるか（guard-merge.sh に渡す CLI の名前。入力の形と、止めるときの出力の形が CLI ごとに違う）
+case "$(basename "$(dirname "$self_dir")")" in
+  .codex) cli=codex ;;
+  *) cli=claude ;;
+esac
+
+# ラッパーの置き場所を除いた PATH と、その中で最初に見つかる本物の gh
+clean=""
+real=""
+IFS=: read -ra parts <<< "${PATH:-}"
+for d in ${parts[@]+"${parts[@]}"}; do
+  [[ -n "$d" ]] || continue
+  resolved="$(cd "$d" 2>/dev/null && pwd -P)" || continue
+  [[ "$resolved" == "$self_dir" ]] && continue
+  clean="${clean:+$clean:}$d"
+  if [[ -z "$real" && -f "$d/gh" && -x "$d/gh" ]]; then
+    real="$d/gh"
+  fi
+done
+if [[ -z "$real" ]]; then
+  echo "gh ラッパー: 本物の gh が PATH に見つかりません（ラッパーの置き場所 $self_dir を除いて探しました）。" >&2
+  exit 127
+fi
+
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# gh の組み込みコマンド。これ以外の先頭の語は、エイリアスか拡張。拡張は素通しにする（拡張が gh を使わず API を直接呼ぶ形は捕捉できない）
+builtins=" agent-task alias api attestation auth browse cache codespace completion config copilot extension gist gpg-key help issue label licenses org pr preview project release repo ruleset run search secret ssh-key status variable workflow "
+
+# エイリアスなら展開（gh alias list の「名前: 展開」）を取り出す。エイリアスは設定ファイルや GH_CONFIG_DIR で決まるので、本物の gh に聞く
+first="${1:-}"
+expansion=""
+if [[ -n "$first" && "$first" != -* && "$builtins" != *" $first "* ]]; then
+  expansion="$("$real" alias list 2>/dev/null | awk -v n="$first" '{ f = $1; sub(/:$/, "", f); if (f == n) { $1 = ""; sub(/^[ \t]+/, ""); print; exit } }')"
+fi
+
+# シェルのエイリアス（! で始まる）は、中身を解析できない。マージ・API・gh の呼び出しを含むなら止める
+if [[ "$expansion" == '!'* ]]; then
+  if [[ "$(lower "$expansion")" =~ merge|api|gh|auth|alias ]]; then
+    echo "gh ラッパー: シェルのエイリアス（${first}）にマージ・API・gh の呼び出しが含まれるため、関門で確かめられません。" >&2
+    exit 1
+  fi
+  exec "$real" "$@"
+fi
+
+# 確かめる対象の判定に使う、サブコマンドの先頭 2 語（エイリアスなら展開した先）
+if [[ -n "$expansion" ]]; then
+  read -ra expanded <<< "$expansion"
+  shift
+  all=("${expanded[@]}" "$@")
+else
+  all=("$@")
+fi
+w1="${all[0]:-}"
+w2="${all[1]:-}"
+effective="${all[*]:-}"
+
+check=0
+case "$w1" in
+  api|alias|auth) check=1 ;;
+  # pr とサブコマンドの間にはフラグ（-R o/r など）を置ける。直後がフラグか、後ろに merge の語があれば確かめる
+  pr)
+    [[ "$w2" == -* ]] && check=1
+    if [[ ${#all[@]} -gt 1 ]]; then
+      for a in "${all[@]:1}"; do
+        [[ "$a" == merge ]] && check=1
+      done
+    fi
+    ;;
+  --help|-h|--version|"") ;;
+  -*) check=1 ;;
+esac
+
+# 展開が $1 などの置き換えを含むエイリアスは、引数の位置が決められない。確かめる（guard-merge.sh が、動的なサブコマンドとして止める）
+[[ "$expansion" == *'$'* ]] && check=1
+
+if [[ $check -eq 1 ]]; then
+  guard="$self_dir/../hooks/guard-merge.sh"
+  if [[ ! -f "$guard" ]]; then
+    echo "gh ラッパー: guard-merge.sh（${guard}）が見つからないため、マージかどうかを確かめられません。" >&2
+    exit 1
+  fi
+  # GH_REPO / GH_HOST は本物の gh がマージ先を切り替える環境変数。ここで確かめる対象（cwd のリポジトリ）とずれるので、マージでは受け付けない
+  if [[ -n "${GH_REPO:-}${GH_HOST:-}" ]] && [[ "$(lower "$effective")" =~ merge ]]; then
+    echo "gh ラッパー: GH_REPO / GH_HOST を設定したマージは、関門と実際のマージで対象がずれるため禁止です。環境変数を外して、リポジトリの中で実行してください。" >&2
+    exit 1
+  fi
+  # command -v だけでは、Windows の Microsoft Store のスタブ（実行すると終了コード 49 で止まる）を本物と取り違える。実際に動かして確かめる
+  # guard-merge.sh と同じく、python3 → python の順に、Python 3 として動くものを選ぶ
+  python_bin=""
+  for py in python3 python; do
+    if PATH="$clean" "$py" -c 'import sys; sys.exit(0 if sys.version_info[0] == 3 else 1)' >/dev/null 2>&1; then
+      python_bin="$py"
+      break
+    fi
+  done
+  if [[ -z "$python_bin" ]]; then
+    echo "gh ラッパー: python3 が無い、または動かないため、マージかどうかを確かめられません。" >&2
+    exit 1
+  fi
+  # guard-merge.sh に渡す入力: claude・codex は tool_input.command と cwd
+  input="$(PATH="$clean" "$python_bin" -c 'import json, os, shlex, sys
+cli = sys.argv[1]
+expansion = sys.argv[2]
+cmd = "gh " + (expansion + " " if expansion else "") + " ".join(shlex.quote(a) for a in sys.argv[3:])
+cwd = os.getcwd()
+print(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                  "tool_input": {"command": cmd}, "cwd": cwd}))' "$cli" "$expansion" "$@")"
+  if [[ "$cli" == claude ]]; then
+    # claude: 止めるときは標準エラーに理由を出して終了コード 2
+    reason="$(printf '%s' "$input" | PATH="$clean" CLAUDE_PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$self_dir/../..}" bash "$guard" claude 2>&1 >/dev/null)"
+    status=$?
+  else
+    # codex: 止めるときは標準出力に deny の JSON（終了コードは 0）。出力を読み、deny か、読めない出力なら止める
+    out="$(printf '%s' "$input" | PATH="$clean" bash "$guard" "$cli" 2>&1)"
+    status=$?
+    if [[ $status -eq 0 ]]; then
+      reason="$(printf '%s' "$out" | PATH="$clean" "$python_bin" -c 'import json, sys
+raw = sys.stdin.read()
+if not raw.strip():
+    sys.exit(0)
+try:
+    d = json.loads(raw)
+except ValueError:
+    print(raw)
+    sys.exit(1)
+h = d.get("hookSpecificOutput") or {}
+if h.get("permissionDecision") == "deny":
+    print(h.get("permissionDecisionReason", ""))
+    sys.exit(1)
+')"
+      status=$?
+    else
+      reason="$out"
+    fi
+  fi
+  if [[ $status -ne 0 ]]; then
+    printf '%s\n' "$reason" >&2
+    exit 1
+  fi
+fi
+
+# エイリアスのときは最初の語（エイリアス名）を shift 済みなので、元の引数に戻して渡す
+if [[ -n "$expansion" ]]; then
+  exec "$real" "$first" "$@"
+fi
+exec "$real" "$@"

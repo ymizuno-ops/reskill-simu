@@ -80,3 +80,7 @@ pnpm-debug.log*
 *.sw?
 *.csv
 *.sqlite3
+
+# --- sync-template（テンプレートから追記）---
+**/logs/*
+**/.ai/tracker.local.md

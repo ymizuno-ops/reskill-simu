@@ -1,0 +1,4 @@
+# 旧形式の .ai/log.md（PR の履歴は今は .ai/log/ に PR ごとのファイルで書く）。移行の途中の PR が末尾へ追記しても、並行したブランチ同士の追記を両方残す（ローカルの merge / rebase で効く。GitHub の画面上の判定には効かない）
+**/.ai/log.md merge=union
+# .ai/ERRORS.md は冒頭のルールの下に新しい記録を足すため、並行したブランチ同士の記録を両方残す（効く範囲は log.md と同じ）
+**/.ai/ERRORS.md merge=union

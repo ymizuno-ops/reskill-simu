@@ -1,7 +1,7 @@
 ---
 name: sub-architect
 description: 設計・アーキテクチャ検討専用のサブエージェント。「設計して」「どう設計すべきか」「アーキテクチャを考えて」と依頼されたとき、またはorchestrator から委譲された設計タスクを担当する。
-model: claude-sonnet-4-6  # CLAUDE.mdのpreferred_model_subに合わせて変更すること
+model: sonnet  # 別名（その時点の最新の Sonnet）。CLAUDE.md の preferred_model_sub に合わせる
 tools: Read, Grep, Glob
 ---
 

@@ -16,7 +16,12 @@
 
 input=$(cat)
 
-if command -v python3 >/dev/null 2>&1; then
+# python3 が動くかは、実際に動かして確かめる（Windows の python3 は Microsoft Store を開くだけの偽物のことがあり、
+# command -v では見分けられない。偽物を本物と取り違えると、解析に失敗して何も止めなくなる）
+has_python3=0
+python3 -c "" >/dev/null 2>&1 && has_python3=1
+
+if [ "$has_python3" = 1 ]; then
   path=$(printf '%s' "$input" | python3 -c 'import sys, json
 try:
     print(json.load(sys.stdin).get("tool_input", {}).get("file_path", ""))
@@ -30,6 +35,13 @@ fi
 
 # パスを取れなかった場合は fail-open（通常運用をブロックしない）
 [ -z "$path" ] && exit 0
+
+# 「..」を含むパスは、テストのフォルダの名前を含んでいても外へ出られる（例 tests/../src/app.js）ため止める
+if printf '%s' "$path" | grep -qE -- '(^|/)\.\.(/|$)'; then
+  printf 'BLOCKED: sub-testエージェントは「..」を含むパスを編集できません: %s\n' "$path" >&2
+  printf '  -> テストファイルの場所を「..」を使わないパスで指定してください。\n' >&2
+  exit 2
+fi
 
 if printf '%s' "$path" | grep -qE -- \
   '(^|/)(test|tests|__tests__|spec)(/|$)|\.(test|spec)\.[^/]+$|(^|/)test_[^/]+\.py$|(^|/)[^/]+_test\.(go|py|rb)$'; then

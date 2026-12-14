@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# pre-push フック: 既定ブランチ（main 等）の最新を取り込んでいないブランチの push を止める。
+# 機能ごとの worktree で並行して開発すると、PR がコンフリクトしやすいため。
+# AI ツール（Claude Code / Codex）に関係なく、git の操作そのものに効く。
+#
+# 有効にするには、clone ごとに1回 `git config core.hooksPath .githooks` が必要
+# （scripts/pr-preflight.sh が未設定なら設定する）。
+# 次の場合は止めない: ブランチやタグの削除・タグの push・既定ブランチへの push・既定ブランチが分からない。
+# fetch に失敗したときは、手元にある既定ブランチの情報で判定する。
+
+set -u
+
+ZERO_SHA_PATTERN='^0+$'
+remote="$1"
+
+# リモートの既定ブランチ名を返す（origin/HEAD → main → master の順。分からなければ空）
+default_branch() {
+  local head
+  head=$(git symbolic-ref --quiet --short "refs/remotes/$remote/HEAD" 2>/dev/null) && { echo "${head#"$remote"/}"; return; }
+  for name in main master; do
+    git rev-parse --verify --quiet "refs/remotes/$remote/$name" >/dev/null && { echo "$name"; return; }
+  done
+}
+
+default=$(default_branch)
+[ -z "$default" ] && exit 0
+
+is_fetched=0
+while read -r local_ref local_sha remote_ref _remote_sha; do
+  [[ "$local_sha" =~ $ZERO_SHA_PATTERN ]] && continue          # 削除
+  [[ "$remote_ref" == refs/heads/* ]] || continue               # タグ等
+  [ "$remote_ref" = "refs/heads/$default" ] && continue         # 既定ブランチ自体
+  if [ "$is_fetched" = 0 ]; then
+    git fetch --quiet "$remote" "$default" 2>/dev/null \
+      || echo "pre-push: $remote/$default を取得できませんでした。手元の情報で確かめます。" >&2
+    is_fetched=1
+  fi
+  if ! git merge-base --is-ancestor "refs/remotes/$remote/$default" "$local_sha" 2>/dev/null; then
+    {
+      echo "BLOCKED: ${local_ref#refs/heads/} は $remote/$default の最新を取り込んでいません。"
+      echo "  -> リポジトリのルート（git rev-parse --show-toplevel の出力）で bash scripts/pr-preflight.sh を実行してください（rebase で取り込みます）。"
+      echo "     取り込んだあとはテストを実行し、もう一度同じスクリプトで push します。"
+    } >&2
+    exit 1
+  fi
+done
+
+exit 0

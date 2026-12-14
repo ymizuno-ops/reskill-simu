@@ -1,3 +1,5 @@
+2026-12-15 以降の履歴は `.ai/log/` に PR ごとのファイルで書く（このファイルには追記しない）。
+
 ## 2026-10-05 23:21 (refactor/directory-layout)
 - catboost_info/ と src/catboost_info/ を git の追跡から外した（ファイルは残し、.gitignore 済み）
 - CatBoost の出力先を tmp/catboost_info に変更（src/step3_train.py）

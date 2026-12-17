@@ -7,6 +7,7 @@ git 側（guard_destructive_git.py）の check に渡す。
 4 つのコピー（.claude/hooks・claude-code/.claude/hooks・.codex/hooks・codex/.codex/hooks）で同一にする。
 """
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -340,7 +341,10 @@ def script_reads_stdin(word, cwd):
     p = os.path.expanduser(t) if not word.static else t        # 引用した "~/x" は、展開しない（相対パス）
     if ".." in p.split("/") or (not is_abs(p) and cwd is None):
         return True                                             # .. はリンクで行き先がずれる。cd の行き先が確かめられないときの相対パスも読めない
-    p = "/" + os.path.normpath(p if is_abs(p) else os.path.join(cwd, p)).lstrip("/").lower()      # macOS は大文字小文字を区別しない
+    full = p if is_abs(p) else os.path.join(cwd, p)
+    if os.name == "nt":
+        full = full.replace("\\", "/")                          # os.path.normpath は区切りを \ にして、下の /dev/ の判定が当たらない（DEV-367）
+    p = "/" + posixpath.normpath(full).lstrip("/").lower()      # macOS は大文字小文字を区別しない
     return p in ("/dev", "/proc") or p.startswith(("/dev/", "/proc/"))
 
 

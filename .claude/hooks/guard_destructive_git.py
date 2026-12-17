@@ -115,9 +115,20 @@ def read_args(sub, args):
 
 
 def native(path):
-    """Windows の Git Bash の /c/Users/... を、ネイティブの git が開ける C:/Users/... にする（Git Bash は git.exe の引数を変換するが、Python は変換しない）"""
+    """Windows の Git Bash のパス（/c/Users/...・/tmp/... など）を、ネイティブの git が開ける形にする（Git Bash は git.exe の引数を
+    変換するが、Python は変換しない）。変換できないときは、「そんなフォルダは無い」と取り違えて通さず Deny（DEV-367）"""
+    if os.name != "nt" or not path.startswith("/") or path.startswith("//"):
+        return path
     m = re.match(r"^/([A-Za-z])(/.*)?$", path)
-    return m.group(1).upper() + ":" + (m.group(2) or "/") if os.name == "nt" and m else path
+    if m:
+        return m.group(1).upper() + ":" + (m.group(2) or "/")
+    try:                                                    # /tmp・/home などの割り当ては、Git Bash の cygpath だけが知っている
+        out = subprocess.run([os.environ.get("GUARD_DESTRUCTIVE_CYGPATH", ""), "-m", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                             timeout=2, env=dict(os.environ, LC_ALL="C.UTF-8"), check=True)
+    except Exception as exc:
+        raise Deny("パスを Windows の形に変換できませんでした（%s）。破壊的な git 操作かどうかを確かめられないため止めます。" % exc.__class__.__name__,
+                   "C:/... の形のパスを指定して、もう一度実行してください。")
+    return out.stdout.decode("utf-8", "replace").rstrip("\r\n")                  # パスの一部の空白は残し、行末の改行だけ取る
 
 
 class Query:

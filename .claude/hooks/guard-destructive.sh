@@ -125,7 +125,11 @@ for f in guard_destructive.py guard_destructive_lex.py guard_destructive_git.py 
   [ -r "$here/$f" ] || deny "コマンドの解析に使うファイル（${f}）が読めません。破壊的な git 操作かどうかを確かめられないため止めます。" \
                             "テンプレートを同期し直してください。"
 done
-analysis=$(cd "$here" && printf '%s' "$input" | GUARD_DESTRUCTIVE_PWD="$start_pwd" "$python_bin" -X utf8 -I guard_destructive.py)
+# Windows の Python は、名前だけの実行ファイルを今のフォルダ（hook のフォルダ）から先に探すので、Git Bash 付属の cygpath を絶対パスで渡す（DEV-367）。
+# 親から継いだ値は使わない。Git Bash でない端末では空で、Python 側は使わない
+cygpath_bin=""
+if [ -x /usr/bin/cygpath.exe ]; then cygpath_bin="$(/usr/bin/cygpath -m /usr/bin/cygpath.exe)"; fi
+analysis=$(cd "$here" && printf '%s' "$input" | GUARD_DESTRUCTIVE_PWD="$start_pwd" GUARD_DESTRUCTIVE_CYGPATH="$cygpath_bin" "$python_bin" -X utf8 -I guard_destructive.py)
 analysis_status=$?
 
 # 解析が例外で落ちると出力が空になり、そのままでは通してしまう。確かめられなかったものとして止める
